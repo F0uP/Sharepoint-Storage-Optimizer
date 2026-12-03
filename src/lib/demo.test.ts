@@ -15,7 +15,10 @@ describe("demo data", () => {
     const versions = await demoScanVersions(scan.files);
     const versionBytes = [...versions.values()].reduce((s, v) => s + v.bytes, 0);
 
-    expect(scan.quota!.used).toBe(fileBytes + versionBytes + scan.quota!.deleted);
+    // the rest: Preservation Hold Library and system data (about 2–3 %)
+    const rest = scan.quota!.used - (fileBytes + versionBytes + scan.quota!.deleted);
+    expect(rest).toBeGreaterThan(0);
+    expect(rest / scan.quota!.used).toBeLessThan(0.04);
     expect(scan.quota!.used).toBeLessThan(scan.quota!.total);
     expect(scan.quota!.remaining).toBe(scan.quota!.total - scan.quota!.used);
   }, 20_000);

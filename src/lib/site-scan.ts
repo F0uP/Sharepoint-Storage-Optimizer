@@ -91,17 +91,7 @@ interface ScanContext {
 function summarize(state: DriveState, files: SpFile[]): DriveSummary {
   let bytes = 0;
   for (const f of files) bytes += f.size;
-  let folders = 0;
-  for (const f of state.folders.values()) if (!f.root) folders++;
-  return {
-    id: state.id,
-    name: state.name,
-    webUrl: state.webUrl,
-    siteUrl: state.siteUrl,
-    fileCount: files.length,
-    folderCount: folders,
-    totalBytes: bytes,
-  };
+  return { id: state.id, name: state.name, webUrl: state.webUrl, siteUrl: state.siteUrl, fileCount: files.length, totalBytes: bytes };
 }
 
 /** Interim result from the libraries read so far – nothing is finished or dropped. */

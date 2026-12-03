@@ -3,7 +3,7 @@
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import type { Settings } from "@/lib/settings";
+import { GROWTH_ALERT_OPTIONS, type Settings } from "@/lib/settings";
 
 type Patch = (patch: Partial<Settings>) => void;
 
@@ -43,6 +43,25 @@ export function GeneralSettings({ draft, patch }: { draft: Settings; patch: Patc
           </SelectContent>
         </Select>
         <FieldDescription>Inaktive Sites schlägt die Gesamtanalyse zum Archivieren vor.</FieldDescription>
+      </Field>
+      <Field>
+        <FieldLabel htmlFor="growth-alert">Wachstumsalarm</FieldLabel>
+        <Select value={draft.growthAlertGb} onValueChange={(v) => patch({ growthAlertGb: v })}>
+          <SelectTrigger id="growth-alert" className="w-56">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {GROWTH_ALERT_OPTIONS.map((v) => (
+              <SelectItem key={v} value={v}>
+                {v === "0" ? "Aus" : `ab +${v} GB pro Woche`}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <FieldDescription>
+          Warnt, wenn eine Site ungewöhnlich schnell wächst – in der Übersicht und, mit der Desktop-App im Hintergrund, als
+          Benachrichtigung. Sinnvoll gerade bei Sites ohne eigenes Speicherlimit.
+        </FieldDescription>
       </Field>
     </FieldGroup>
   );

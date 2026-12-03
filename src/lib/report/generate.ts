@@ -22,9 +22,14 @@ export function folderReportFileName(data: FolderReportData) {
   return `Ordnerbericht-${site}-${folder}-${data.generatedAt.toISOString().slice(0, 10)}.pdf`;
 }
 
+/** The site report as PDF (for the mail attachment). */
+export function renderReportPdf(data: ReportData): Promise<Blob> {
+  // the documents render a <Document> – react-pdf only types the root element
+  return pdf(createElement(ReportDocument, { data }) as unknown as ReactElement<DocumentProps>).toBlob();
+}
+
 /** Renders a document and hands it to the browser (desktop app: save dialog). Loaded on demand. */
 async function download(element: ReactElement, fileName: string) {
-  // the documents render a <Document> – react-pdf only types the root element
   const blob = await pdf(element as unknown as ReactElement<DocumentProps>).toBlob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");

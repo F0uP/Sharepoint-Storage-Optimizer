@@ -97,7 +97,8 @@ test("version scan finds old versions", async ({ page }) => {
   await page.getByRole("button", { name: /Versionsverlauf/ }).click();
   await page.getByRole("button", { name: "Jetzt analysieren" }).click();
   await expect(page.getByText("Versionsverlauf analysiert")).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByRole("button", { name: /Alte Versionen/ })).toBeVisible();
+  // the table now sorts by the bytes of old versions
+  await expect(page.getByRole("button", { name: "Alte Versionen", exact: true })).toBeVisible();
 });
 
 test("AI analysis retries by itself while the provider is overloaded", async ({ page }) => {

@@ -131,7 +131,7 @@ export function applyOp(state: DriveState, op: DeltaOp) {
   // the version figures stay valid only while the file itself is unchanged
   const unchanged = previous?.versionCount !== undefined && previous.size === op.file.size && previous.modified === op.file.modified;
   if (!unchanged) return void state.files.set(op.file.id, op.file);
-  const file = { ...op.file, versionCount: previous.versionCount, versionBytes: previous.versionBytes };
+  const file = { ...op.file, versionCount: previous.versionCount, versionBytes: previous.versionBytes, versionHistory: previous.versionHistory };
   unfinished.add(file);
   state.files.set(file.id, file);
 }

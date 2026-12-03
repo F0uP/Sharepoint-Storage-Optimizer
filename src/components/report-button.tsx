@@ -2,9 +2,12 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
-import { FileDownIcon } from "lucide-react";
+import { FileDownIcon, MailIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { openReportSchedule } from "./dialogs/report-schedule-dialog";
+import { useReportSchedules } from "@/lib/report-mail";
 import { useInsights } from "@/hooks/use-insights";
 import { errorMessage } from "@/lib/actions";
 import { potential as potentialOf } from "@/lib/analysis";
@@ -86,9 +89,27 @@ export function useFolderReport() {
 
 export function ReportButton() {
   const { generate, busy } = useReport();
+  const siteId = useApp((s) => s.site?.id);
+  const scheduled = useReportSchedules((s) => s.schedules.some((x) => x.site.id === siteId && x.enabled));
   return (
-    <Button variant="outline" size="sm" onClick={generate} disabled={busy} data-tour="report" aria-label="Bericht">
-      {busy ? <Spinner /> : <FileDownIcon />} <span className="hidden xl:inline">Bericht</span>
-    </Button>
+    <div className="flex" data-tour="report">
+      <Button variant="outline" size="sm" className="rounded-r-none" onClick={generate} disabled={busy} aria-label="Bericht">
+        {busy ? <Spinner /> : <FileDownIcon />} <span className="hidden xl:inline">Bericht</span>
+      </Button>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            variant="outline"
+            size="sm"
+            className="-ml-px rounded-l-none px-2"
+            onClick={openReportSchedule}
+            aria-label="Mail-Versand einrichten"
+          >
+            <MailIcon className={scheduled ? "text-foreground" : "text-muted-foreground"} />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{scheduled ? "Wird regelmäßig per Mail versendet" : "Regelmäßig per Mail senden"}</TooltipContent>
+      </Tooltip>
+    </div>
   );
 }

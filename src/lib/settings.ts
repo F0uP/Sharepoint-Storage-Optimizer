@@ -37,6 +37,8 @@ export interface Settings {
   storagePricePerGb: string;
   /** a site counts as inactive after this many months without changes */
   inactiveMonths: string;
+  /** warn when a site grows by more than this many GB in a week ("0" = off) */
+  growthAlertGb: string;
 }
 
 export const EMPTY_SETTINGS: Settings = {
@@ -58,7 +60,10 @@ export const EMPTY_SETTINGS: Settings = {
   ffmpegPath: "",
   storagePricePerGb: "0.20",
   inactiveMonths: "12",
+  growthAlertGb: "50",
 };
+
+export const GROWTH_ALERT_OPTIONS = ["0", "10", "25", "50", "100", "250"];
 
 /** Optional presets of a server deployment (environment variables, e.g. in Docker). */
 export interface ServerConfig {
@@ -107,6 +112,7 @@ export function sanitizeSettings(raw: unknown): Settings {
     ffmpegPath: str("ffmpegPath"),
     storagePricePerGb: validPrice(str("storagePricePerGb")) ? str("storagePricePerGb").replace(",", ".") : "0.20",
     inactiveMonths: pick("inactiveMonths", ["6", "12", "24", "36"], "12"),
+    growthAlertGb: pick("growthAlertGb", GROWTH_ALERT_OPTIONS, "50"),
   };
 }
 

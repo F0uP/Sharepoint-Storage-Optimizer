@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { desktopBridge } from "@/lib/desktop";
 import { runDueJobs } from "@/lib/jobs";
+import { runDueReports } from "@/lib/report-mail";
 import { hasLiveSession } from "@/lib/auth";
 import { syncReviews } from "@/lib/reviews";
 import { useApp } from "@/lib/store";
@@ -15,11 +16,12 @@ async function tick() {
   if (mode === "live" && !(await hasLiveSession())) return;
   await syncReviews({ quiet: true }).catch(() => {});
   await runDueJobs().catch(() => {});
+  await runDueReports().catch(() => {});
 }
 
 /**
- * Runs due cleanup jobs and follows up on review rounds: shortly after signing in, every 15 minutes
- * while the app is open, and on every background check of the desktop app.
+ * Runs due cleanup jobs and report mails and follows up on review rounds: shortly after signing in, every
+ * 15 minutes while the app is open, and on every background check of the desktop app.
  */
 export function Automation() {
   const mode = useApp((s) => s.mode);

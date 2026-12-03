@@ -14,6 +14,7 @@ import {
   ListRestartIcon,
   LayoutGridIcon,
   KeyRoundIcon,
+  MailIcon,
   RefreshCwIcon,
   Settings2Icon,
   SparklesIcon,
@@ -34,6 +35,7 @@ import {
 } from "@/components/ui/command";
 import { openSettings } from "./settings-dialog";
 import { useReport } from "./report-button";
+import { openReportSchedule } from "./dialogs/report-schedule-dialog";
 import { requestTour } from "@/lib/onboarding";
 import { leaveSite, openSite, refreshSite } from "@/lib/actions";
 import { CATEGORY_META } from "@/lib/file-types";
@@ -94,6 +96,7 @@ export function CommandMenu() {
     { id: "rescan", label: "Komplett neu einlesen (ohne Zwischenspeicher)", icon: DatabaseZapIcon, run: () => scan && openSite(scan.site, true) },
     { id: "versions", label: "Versionsverlauf analysieren", icon: HistoryIcon, run: () => setView("optimize", { insight: "versions" }) },
     { id: "report", label: "Bericht als PDF erstellen", icon: FileDownIcon, run: () => void report.generate() },
+    { id: "report-mail", label: "Bericht regelmäßig per Mail senden", icon: MailIcon, run: openReportSchedule },
     { id: "theme", label: "Farbschema wechseln", icon: SunMoonIcon, run: () => setTheme(resolvedTheme === "dark" ? "light" : "dark") },
     { id: "site", label: "Site wechseln", icon: ArrowLeftRightIcon, run: leaveSite },
     { id: "settings", label: "Einstellungen", icon: Settings2Icon, run: () => openSettings() },

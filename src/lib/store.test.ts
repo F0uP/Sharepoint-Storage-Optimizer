@@ -59,6 +59,25 @@ describe("versions and recycle bin", () => {
     expect(state().cleanup.freedBytes).toBe(30 * MB);
   });
 
+  it("removes single versions – into the recycle bin they still count", () => {
+    const history = [
+      { bytes: 10 * MB, at: 3, id: "3.0" },
+      { bytes: 10 * MB, at: 2, id: "2.0" },
+      { bytes: 10 * MB, at: 1, id: "1.0" },
+    ];
+    useApp.setState({ scan: { ...state().scan!, files: [fileA, { ...fileB, versionHistory: history }] } });
+    state().removeVersions(new Map([[fileB.id, history.slice(1)]]), false);
+    const b = state().scan!.files.find((f) => f.id === fileB.id)!;
+    expect(b).toMatchObject({ versionCount: 2, versionBytes: 10 * MB, versionHistory: [history[0]] });
+    expect(state().scan!.quota).toMatchObject({ used: 50 * GB, deleted: 2 * GB + 20 * MB });
+    expect(state().cleanup.recycledBytes).toBe(20 * MB);
+
+    // permanently, and nothing left: no old versions any more
+    state().removeVersions(new Map([[fileB.id, [history[0]]]]), true);
+    expect(state().scan!.files.find((f) => f.id === fileB.id)).toMatchObject({ versionCount: 1, versionBytes: 0, versionHistory: [] });
+    expect(state().scan!.quota!.used).toBe(50 * GB - 10 * MB);
+  });
+
   it("accounts for an emptied recycle bin only when stage 2 was purged too", () => {
     state().recycleBinEmptied(false);
     expect(state().scan!.quota!.deleted).toBe(2 * GB);

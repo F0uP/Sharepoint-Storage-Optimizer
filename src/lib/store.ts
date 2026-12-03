@@ -4,8 +4,10 @@ import { del, get as idbGet, set as idbSet } from "idb-keyval";
 import { clearCachesAfterUpdate } from "./cache-version";
 import { addEntry, saveHistory, type HistoryEntry } from "./history";
 import { loadScan, saveScan as writeScanCache } from "./scan-cache";
+import type { SiteMetrics } from "./storage-breakdown";
+import type { OldVersion } from "./version-trim";
 import type { Snapshot } from "./trend";
-import type { AiResult, FileCategory, Quota, ScanProgress, ScanResult, SiteRef, SpFile } from "./types";
+import type { AiResult, FileCategory, Quota, ScanProgress, ScanResult, SiteRef, SpFile, VersionInfo } from "./types";
 
 export type View = "overview" | "files" | "optimize" | "ai" | "rules" | "reviews" | "history";
 export type Mode = "live" | "demo";
@@ -50,8 +52,12 @@ interface AppState {
   history: HistoryEntry[];
   /** quota readings of the current site, oldest first */
   trend: Snapshot[];
+  /** SharePoint's storage metrics of the current site (old versions, retention) – loaded after the scan */
+  metrics: SiteMetrics | null;
+  metricsLoading: boolean;
 
   setMode(mode: Mode | null): void;
+  setMetrics(metrics: SiteMetrics | null, loading: boolean): void;
   setView(view: View, preset?: ViewPreset): void;
   selectSite(site: SiteRef | null): void;
   setProgress(progress: ScanProgress | null): void;
@@ -62,7 +68,9 @@ interface AppState {
   applySync(scan: ScanResult): Promise<boolean>;
   setQuota(quota: Quota | undefined): void;
   removeFiles(ids: string[], permanent: boolean): void;
-  applyVersions(map: Map<string, { count: number; bytes: number }>): void;
+  applyVersions(map: Map<string, VersionInfo>): void;
+  /** single old versions were deleted – into the recycle bin (still counted) or permanently */
+  removeVersions(removed: Map<string, OldVersion[]>, permanent: boolean): void;
   clearVersions(ids: string[]): void;
   recycleBinEmptied(secondStage: boolean): void;
   setAi(ai: AiResult | null): void;
@@ -142,11 +150,26 @@ export const useApp = create<AppState>()((set, get) => ({
   cleanup: EMPTY_STATS,
   history: [],
   trend: [],
+  metrics: null,
+  metricsLoading: false,
 
   setMode: (mode) => set({ mode }),
+  setMetrics: (metrics, metricsLoading) => set({ metrics, metricsLoading }),
   setView: (view, preset) => set({ view, preset: preset ?? null }),
   selectSite: (site) =>
-    set({ site, scan: null, ai: null, progress: null, syncing: null, view: "overview", cleanup: EMPTY_STATS, history: [], trend: [] }),
+    set({
+      site,
+      scan: null,
+      ai: null,
+      progress: null,
+      syncing: null,
+      view: "overview",
+      cleanup: EMPTY_STATS,
+      history: [],
+      trend: [],
+      metrics: null,
+      metricsLoading: false,
+    }),
   setProgress: (progress) => set({ progress }),
   setSyncing: (syncing) => set({ syncing }),
   setScan: (scan, ai = null) => {
@@ -199,7 +222,7 @@ export const useApp = create<AppState>()((set, get) => ({
     if (!scan) return;
     const files = scan.files.map((f) => {
       const v = map.get(f.id);
-      return v ? { ...f, versionCount: v.count, versionBytes: v.bytes } : f;
+      return v ? { ...f, versionCount: v.count, versionBytes: v.bytes, versionHistory: v.history } : f;
     });
     set({ scan: { ...scan, files, versionsScannedAt: new Date().toISOString() } });
     persist(get());
@@ -212,10 +235,37 @@ export const useApp = create<AppState>()((set, get) => ({
     const files = scan.files.map((f) => {
       if (!clear.has(f.id)) return f;
       freed += f.versionBytes ?? 0;
-      return { ...f, versionCount: 1, versionBytes: 0 };
+      return { ...f, versionCount: 1, versionBytes: 0, versionHistory: [] };
     });
     const quota = scan.quota && { ...scan.quota, used: Math.max(0, scan.quota.used - freed), remaining: scan.quota.remaining + freed };
     set({ scan: { ...scan, files, quota }, cleanup: { ...cleanup, freedBytes: cleanup.freedBytes + freed } });
+    persist(get());
+  },
+  removeVersions: (removed, permanent) => {
+    const { scan, cleanup } = get();
+    if (!scan) return;
+    let bytes = 0;
+    const files = scan.files.map((f) => {
+      const gone = removed.get(f.id);
+      if (!gone?.length) return f;
+      const ids = new Set(gone.map((v) => v.id));
+      const history = (f.versionHistory ?? []).filter((v) => !ids.has(v.id));
+      const freed = gone.reduce((s, v) => s + v.bytes, 0);
+      bytes += freed;
+      // nothing left (also when the stored history was capped): no old versions any more
+      return history.length
+        ? { ...f, versionHistory: history, versionCount: history.length + 1, versionBytes: Math.max(0, (f.versionBytes ?? 0) - freed) }
+        : { ...f, versionHistory: [], versionCount: 1, versionBytes: 0 };
+    });
+    const quota =
+      scan.quota &&
+      (permanent
+        ? { ...scan.quota, used: Math.max(0, scan.quota.used - bytes), remaining: scan.quota.remaining + bytes }
+        : { ...scan.quota, deleted: scan.quota.deleted + bytes });
+    set({
+      scan: { ...scan, files, quota },
+      cleanup: permanent ? { ...cleanup, freedBytes: cleanup.freedBytes + bytes } : { ...cleanup, recycledBytes: cleanup.recycledBytes + bytes },
+    });
     persist(get());
   },
   recycleBinEmptied: (secondStage) => {
@@ -280,7 +330,7 @@ export const useApp = create<AppState>()((set, get) => ({
     if (!scan) return;
     const files = scan.files.map((f) => {
       const size = sizes.get(f.id);
-      return size === undefined ? f : { ...f, size, versionCount: 1, versionBytes: 0, modified: new Date().toISOString() };
+      return size === undefined ? f : { ...f, size, versionCount: 1, versionBytes: 0, versionHistory: [], modified: new Date().toISOString() };
     });
     const quota = scan.quota && {
       ...scan.quota,
@@ -306,5 +356,7 @@ export const useApp = create<AppState>()((set, get) => ({
       preset: null,
       history: [],
       trend: [],
+      metrics: null,
+      metricsLoading: false,
     }),
 }));

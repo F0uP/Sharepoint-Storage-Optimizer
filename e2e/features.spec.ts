@@ -37,6 +37,24 @@ test("costs, forecast and previews", async ({ page }) => {
   await expect(page.locator('table img[src^="data:image/svg+xml"]').first()).toBeVisible();
 });
 
+test("the storage breakdown explains what the quota is made of", async ({ page }) => {
+  await openDemo(page);
+  const card = page.getByTestId("storage-breakdown");
+  await expect(card.locator('[data-segment="versions"]')).toBeVisible({ timeout: 30_000 });
+  for (const segment of ["files", "recycle", "hold", "other"]) await expect(card.locator(`[data-segment="${segment}"]`)).toBeVisible();
+  await expect(card).toContainText("Alte Versionen nach Bibliothek");
+  // known before the per-file analysis
+  await expect(page.getByText(/laut SharePoint – welche Dateien/)).toBeVisible();
+
+  // the explorer shows where the old versions are
+  await page.getByRole("button", { name: "Alle Ordner" }).click();
+  const panel = page.getByRole("dialog", { name: "Ordner" });
+  await panel.getByRole("button", { name: /^Dokumente öffnen/ }).click();
+  await expect(panel.getByTestId("folder-versions")).toContainText("mit alten Versionen");
+  await panel.getByRole("button", { name: "Alte Versionen ermitteln" }).click();
+  await expect(panel.getByText(/^\+ .+ Versionen$/).first()).toBeVisible({ timeout: 30_000 });
+});
+
 test("all folders can be explored, reported on and opened as a file list", async ({ page }) => {
   await openDemo(page);
   await page.getByRole("button", { name: "Alle Ordner" }).click();

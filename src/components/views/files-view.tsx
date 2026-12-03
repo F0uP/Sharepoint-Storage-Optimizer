@@ -9,6 +9,8 @@ import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { FileTable, type FileRow } from "../file-table";
+import { SavedViewsBar } from "../saved-views-bar";
+import type { FileFilters } from "@/lib/saved-views";
 import { PageHeader } from "../page-header";
 import { CATEGORY_META, CATEGORY_ORDER } from "@/lib/file-types";
 import { isInFolder } from "@/lib/folders";
@@ -43,6 +45,26 @@ export function FilesView() {
   const [drive, setDrive] = useState("all");
   const [folder, setFolder] = useState(preset?.folder ?? null);
   const deferredQuery = useDeferredValue(query);
+
+  const filters: FileFilters = {
+    category,
+    query,
+    minSize,
+    minAge,
+    library: scan.drives.find((d) => d.id === drive)?.name ?? null,
+    folder,
+    aiOnly,
+  };
+  function applyView(f: FileFilters) {
+    setCategory(f.category);
+    setQuery(f.query);
+    setMinSize(f.minSize);
+    setMinAge(f.minAge);
+    // libraries by name – a view saved in another site may name one that does not exist here
+    setDrive(scan.drives.find((d) => d.name === f.library)?.id ?? "all");
+    setFolder(f.folder);
+    setAiOnly(f.aiOnly);
+  }
 
   const counts = useMemo(() => {
     const c = new Map<FileCategory, number>();
@@ -170,6 +192,7 @@ export function FilesView() {
             </div>
           )}
         </div>
+        <SavedViewsBar filters={filters} onApply={applyView} />
       </div>
 
       <FileTable rows={rows} action="delete" exportName="dateien" emptyDescription="Passe die Filter an, um Dateien zu sehen." />

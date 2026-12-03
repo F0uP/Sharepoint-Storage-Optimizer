@@ -1,4 +1,13 @@
+import type { OldVersion } from "./version-trim";
+
 export type FileCategory = "video" | "image" | "document" | "archive" | "audio" | "other";
+
+/** Version figures of one file, as the version scan reports them. */
+export interface VersionInfo {
+  count: number;
+  bytes: number;
+  history?: OldVersion[];
+}
 
 export interface SpFile {
   id: string;
@@ -28,6 +37,8 @@ export interface SpFile {
   versionCount?: number;
   /** bytes occupied by non-current versions (only after a version scan) */
   versionBytes?: number;
+  /** the old versions, newest first (only after a version scan) – estimates what trimming frees */
+  versionHistory?: OldVersion[];
 }
 
 export interface SiteRef {
@@ -54,8 +65,6 @@ export interface DriveSummary {
   /** URL of the (sub)site the library belongs to */
   siteUrl?: string;
   fileCount: number;
-  /** folders read (without the library root) – SharePoint counts them as items, too */
-  folderCount?: number;
   totalBytes: number;
 }
 
@@ -145,6 +154,14 @@ export interface LibraryVersionSetting {
 }
 
 /** One message per file owner (see lib/notify.ts). */
+/** A mail with one attachment (scheduled storage report). */
+export interface ReportMail {
+  to: string[];
+  subject: string;
+  html: string;
+  attachment: { name: string; contentType: string; base64: string };
+}
+
 export interface OwnerMail {
   to: { name: string; email: string };
   subject: string;

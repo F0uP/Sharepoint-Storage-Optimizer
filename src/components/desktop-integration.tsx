@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { desktopBridge, type UpdateStatus } from "@/lib/desktop";
 import { formatBytes, formatPercent } from "@/lib/format";
 import { hasLiveSession } from "@/lib/auth";
+import { growthAlert, shouldNotifyGrowth } from "@/lib/growth";
 import { quotaUsage } from "@/lib/quota";
 import { useSettings } from "@/lib/settings";
 import { getSource } from "@/lib/source";
@@ -21,7 +22,8 @@ export async function checkWatchedQuotas() {
   const sites = await loadWatchedSites();
   if (!sites.length) return;
 
-  const threshold = Number(useSettings.getState().settings.desktopThreshold) / 100;
+  const { settings } = useSettings.getState();
+  const threshold = Number(settings.desktopThreshold) / 100;
   const quotas = await getSource("live").siteQuotas(sites);
   const critical: { name: string; used: number; total: number }[] = [];
   for (const site of sites) {
@@ -29,6 +31,14 @@ export async function checkWatchedQuotas() {
     if (!quota) continue;
     const trend = await recordSnapshot(site, quota);
     if (useApp.getState().site?.id === site.id) useApp.getState().setTrend(trend);
+    // unusual growth – for sites without a limit of their own the only warning that matters
+    const growth = growthAlert(trend, Number(settings.growthAlertGb));
+    if (growth && shouldNotifyGrowth(site.id)) {
+      await bridge.notify(
+        `${site.name} wächst ungewöhnlich schnell`,
+        `+${formatBytes(growth.bytes)} in ${Math.round(growth.days)} Tagen – jetzt nachsehen, woher das kommt.`,
+      );
+    }
     // sites without a limit of their own cannot run full on their own – Graph does not reveal the tenant pool
     const usage = quotaUsage(quota);
     if (usage !== undefined && usage >= threshold) critical.push({ name: site.name, ...quota });

@@ -59,7 +59,13 @@ Direkt über die Microsoft Graph API · mit KI-Empfehlungen von OpenAI oder Gemi
 
 - Vollständige Inventur jeder Bibliothek per Delta-Query – Speicher nach Dateityp, größte Ordner, Datenalter, größte Dateien
 - Einsparpotenzial mit risikoarmem Anteil – auch in **Euro pro Jahr** (Speicherpreis einstellbar)
-- **Speicherverlauf mit Prognose** – Wachstum pro Monat und „Kontingent voll in ca. X Monaten“
+- **Speicherverlauf mit Prognose** – Wachstum pro Monat und „Kontingent voll in ca. X Monaten“; **Wachstumsalarm**, wenn
+  eine Site ungewöhnlich schnell wächst (in der Übersicht und als Desktop-Benachrichtigung)
+- **Speicher-Aufschlüsselung** – wofür das Kontingent genutzt wird: aktuelle Dateien, alte Versionen, Papierkorb,
+  Aufbewahrung, Sonstiges (SharePoint-Speichermetriken), dazu ein Abgleich, ob der Scan jede Datei gefunden hat
+- **Versionsverwaltung für die ganze Site** – alte Versionen per SharePoint-Job kürzen (automatisch, nach Alter oder Anzahl,
+  mit Schätzung und Fortschritt), Versionsgrenzen für alle Bibliotheken setzen und die Versionen von Dateien löschen, die
+  seit X Tagen unverändert sind (Papierkorb oder endgültig)
 - **Gesamtanalyse** aller Sites: Potenzial des ganzen Tenants, **Duplikate über Site-Grenzen** und **inaktive Sites**,
   die sich direkt in Microsoft 365 Archive verschieben lassen
 - Dateiliste mit **Vorschaubildern**, Filtern nach Typ, Größe, Alter, Bibliothek und Suche; Befehlspalette mit <kbd>Strg</kbd>+<kbd>K</kbd>
@@ -71,9 +77,11 @@ Direkt über die Microsoft Graph API · mit KI-Empfehlungen von OpenAI oder Gemi
 - **Freigaben** – Besitzer entscheiden über ihre Dateien in der Teams-App „Genehmigungen“ oder per Mail; Zugestimmtes
   (und auf Wunsch Unbeantwortetes nach Fristablauf) landet automatisch im Papierkorb
 - **Automatische Aufräum-Jobs** – Regeln täglich oder wöchentlich ausführen: nur berichten, in den Papierkorb oder Besitzer fragen
-- **PDF-Bericht** mit Kennzahlen, Trend, Einsparmöglichkeiten und Maßnahmen; CSV-Export jeder Liste
-- **Ordner-Explorer** – alle Ordner nach Größe (inkl. Unterordnern), Ebene für Ebene oder per Suche; pro Ordner ein
-  **Ordnerbericht** als PDF (Dateitypen, Datenalter, Einsparpotenzial, Unterordner, Bearbeiter) und die Dateiliste
+- **PDF-Bericht** mit Kennzahlen, Trend, Einsparmöglichkeiten und Maßnahmen – auf Wunsch **wöchentlich oder monatlich per
+  Mail**; CSV-Export jeder Liste
+- **Ordner-Explorer** – alle Ordner nach Größe (inkl. Unterordnern, wahlweise mit alten Versionen), Ebene für Ebene oder per
+  Suche; pro Ordner ein **Ordnerbericht** als PDF (Dateitypen, Datenalter, Einsparpotenzial, Unterordner, Bearbeiter)
+- **Gespeicherte Ansichten** – Filterkombinationen der Dateiliste mit einem Klick wieder aufrufen
 
 **Absichern**
 

@@ -1,5 +1,7 @@
 import { categorize, getExtension, OFFICE_EXT } from "./file-types";
+import { isInFolder } from "./folders";
 import { formatBytes } from "./format";
+import type { SiteMetrics, StorageMetrics } from "./storage-breakdown";
 import type { Snapshot } from "./trend";
 import type {
   BulkResult,
@@ -13,7 +15,9 @@ import type {
   ScanResult,
   SiteRef,
   SpFile,
+  VersionInfo,
 } from "./types";
+import { versionsToDelete, type JobProgress, type OldVersion, type TrimPlan, type VersionPolicy } from "./version-trim";
 
 /** Deterministic PRNG so the demo looks the same on every load. */
 function mulberry32(seed: number) {
@@ -30,7 +34,21 @@ const MB = 1024 ** 2;
 const GB = 1024 ** 3;
 
 /** version history per demo file, generated together with the files */
-const DEMO_VERSIONS = new Map<string, { count: number; bytes: number }>();
+const DEMO_VERSIONS = new Map<string, VersionInfo>();
+/** files of each generated demo site – the trim job works on them */
+const DEMO_FILES = new Map<string, SpFile[]>();
+
+/** Old versions spread evenly over the file's life (at most three years), newest first. */
+function demoHistory(f: SpFile, count: number, bytes: number): OldVersion[] {
+  if (count < 2) return [];
+  const end = Date.parse(f.modified);
+  const span = Math.min(3 * 365 * 864e5, Math.max(90 * 864e5, end - Date.parse(f.created)));
+  const each = Math.round(bytes / (count - 1));
+  // labels like SharePoint's: the current version is `${count}.0`, the newest old one one below
+  return Array.from({ length: count - 1 }, (_, i) => ({ bytes: each, at: end - ((i + 1) * span) / count, id: `${count - 1 - i}.0` }));
+}
+/** size of the Preservation Hold Library per demo site (part of its quota) */
+const DEMO_HOLD = new Map<string, number>();
 
 export const DEMO_SITES: SiteRef[] = [
   { id: "demo-marketing", name: "Marketing & Kommunikation", webUrl: "https://contoso.sharepoint.com/sites/marketing", description: "Kampagnen, Fotos, Videos und Pressematerial" },
@@ -215,12 +233,17 @@ export function generateDemoScan(site: SiteRef): ScanResult {
       const count = 2 + Math.floor(rnd() * 2);
       info = { count, bytes: f.size * (count - 1) };
     }
-    DEMO_VERSIONS.set(f.id, info);
+    DEMO_VERSIONS.set(f.id, { ...info, history: demoHistory(f, info.count, info.bytes) });
     versionBytes += info.bytes;
   }
+  DEMO_FILES.set(site.id, files);
   const fileBytes = files.reduce((s, f) => s + f.size, 0);
   const deleted = 42 * GB;
-  const used = fileBytes + versionBytes + deleted;
+  // like in SharePoint, the quota also holds retained copies and lists, pages and system data
+  const hold = site.id === "demo-gf" ? 0 : Math.round((fileBytes + versionBytes) * 0.021);
+  const other = Math.round(fileBytes * 0.006);
+  DEMO_HOLD.set(site.id, hold);
+  const used = fileBytes + versionBytes + deleted + hold + other;
   const total = Math.ceil((used / 0.86) / (100 * GB)) * 100 * GB;
   const quota: Quota = { total, used, remaining: total - used, deleted, state: "nearing" };
 
@@ -373,7 +396,34 @@ export async function demoScanVersions(files: SpFile[], onProgress?: (d: number,
 }
 
 export async function demoCleanVersions(files: SpFile[], onProgress?: (d: number, t: number) => void): Promise<BulkResult> {
-  return demoDeleteFiles(files, true, onProgress);
+  const result = await demoDeleteFiles(files, true, onProgress);
+  for (const f of files) DEMO_VERSIONS.set(f.id, { count: 1, bytes: 0, history: [] });
+  return result;
+}
+
+/** Single versions out of the demo history (recycle bin or permanently – the demo makes no difference). */
+export async function demoDeleteVersions(
+  jobs: { file: SpFile; versions: OldVersion[] }[],
+  _permanent: boolean,
+  onProgress?: (d: number, t: number) => void,
+): Promise<{ deleted: Map<string, OldVersion[]>; failed: { id: string; error: string }[] }> {
+  const total = jobs.reduce((s, j) => s + j.versions.length, 0);
+  let done = 0;
+  const deleted = new Map<string, OldVersion[]>();
+  for (const [i, { file, versions }] of jobs.entries()) {
+    // a short pause every few files – enough to see the progress
+    if (i % 10 === 0) await sleep(40);
+    done += versions.length;
+    onProgress?.(done, total);
+    deleted.set(file.id, versions);
+    const info = DEMO_VERSIONS.get(file.id);
+    if (info?.history) {
+      const gone = new Set(versions.map((v) => v.id));
+      const history = info.history.filter((v) => !gone.has(v.id));
+      DEMO_VERSIONS.set(file.id, { count: history.length + 1, bytes: history.reduce((s, v) => s + v.bytes, 0), history });
+    }
+  }
+  return { deleted, failed: [] };
 }
 
 /* ----------------------------------------------------- previews, retention */
@@ -396,9 +446,87 @@ export async function demoRetentionLabels(files: SpFile[]): Promise<Map<string, 
 
 export async function demoPreservationHold(site: SiteRef): Promise<{ bytes: number; files: number } | null> {
   await sleep(400);
-  if (site.id === "demo-gf") return null;
-  const quota = demoQuota(site);
-  return { bytes: Math.round(quota.used * 0.021), files: 180 + (site.id.length * 37) % 400 };
+  demoQuota(site);
+  const bytes = DEMO_HOLD.get(site.id) ?? 0;
+  return bytes ? { bytes, files: 180 + ((site.id.length * 37) % 400) } : null;
+}
+
+/** Storage metrics of the demo libraries: current files plus their hidden version history. */
+export async function demoSiteMetrics(site: SiteRef, scan: ScanResult): Promise<SiteMetrics> {
+  await sleep(300);
+  const libraries = new Map<string, StorageMetrics>();
+  for (const d of scan.drives) libraries.set(d.id, metricsOf(scan.files.filter((f) => f.driveId === d.id)));
+  return { libraries, hold: await demoPreservationHold(site) };
+}
+
+export async function demoFolderMetrics(_site: SiteRef, scan: ScanResult, folder: string): Promise<StorageMetrics> {
+  await sleep(250);
+  return metricsOf(scan.files.filter((f) => isInFolder(f, folder)));
+}
+
+function metricsOf(files: SpFile[]): StorageMetrics {
+  let current = 0;
+  let versions = 0;
+  for (const f of files) {
+    current += f.size;
+    versions += DEMO_VERSIONS.get(f.id)?.bytes ?? 0;
+  }
+  return { files: files.length, currentBytes: current, totalBytes: current + versions };
+}
+
+/* ------------------------------------------ site-wide version management */
+
+/** simulated SharePoint jobs: they finish after a few seconds */
+const DEMO_JOB_MS = 6000;
+const demoTrims = new Map<string, { plan: TrimPlan; startedAt: number; released?: number }>();
+const demoPolicies = new Map<string, { policy: VersionPolicy; startedAt: number }>();
+
+export async function demoGetVersionPolicy(site: SiteRef): Promise<VersionPolicy> {
+  await sleep(250);
+  return demoPolicies.get(site.id)?.policy ?? { mode: "limit", majorVersionLimit: 500, expireAfterDays: 0 };
+}
+
+export async function demoSetVersionPolicy(site: SiteRef, policy: VersionPolicy): Promise<void> {
+  await sleep(400);
+  demoPolicies.set(site.id, { policy, startedAt: Date.now() });
+}
+
+export async function demoVersionPolicyProgress(site: SiteRef): Promise<JobProgress> {
+  await sleep(150);
+  const job = demoPolicies.get(site.id);
+  if (!job) return { state: "none" };
+  return Date.now() - job.startedAt < DEMO_JOB_MS / 2 ? { state: "running" } : { state: "done", completedAt: new Date(job.startedAt + DEMO_JOB_MS / 2).toISOString() };
+}
+
+export async function demoStartVersionTrim(site: SiteRef, plan: TrimPlan): Promise<void> {
+  await sleep(400);
+  demoTrims.set(site.id, { plan, startedAt: Date.now() });
+}
+
+/** When the simulated job is done, the versions it deleted are gone from the demo data. */
+export async function demoVersionTrimProgress(site: SiteRef): Promise<JobProgress> {
+  await sleep(150);
+  const job = demoTrims.get(site.id);
+  if (!job) return { state: "none" };
+  if (Date.now() - job.startedAt < DEMO_JOB_MS) return { state: "running", lastProcessedAt: new Date().toISOString() };
+  if (job.released === undefined) {
+    job.released = 0;
+    for (const f of DEMO_FILES.get(site.id) ?? []) {
+      const info = DEMO_VERSIONS.get(f.id);
+      if (!info?.history?.length) continue;
+      const gone = new Set(versionsToDelete(info.history, job.plan, job.startedAt));
+      if (!gone.size) continue;
+      const history = info.history.filter((v) => !gone.has(v));
+      for (const v of gone) job.released += v.bytes;
+      DEMO_VERSIONS.set(f.id, { count: history.length + 1, bytes: history.reduce((s, v) => s + v.bytes, 0), history });
+    }
+  }
+  return { state: "done", releasedBytes: job.released, completedAt: new Date(job.startedAt + DEMO_JOB_MS).toISOString() };
+}
+
+export async function demoCancelVersionTrim(site: SiteRef): Promise<void> {
+  await sleep(200);
+  demoTrims.delete(site.id);
 }
 
 export async function demoArchiveSite(): Promise<void> {

@@ -8,6 +8,7 @@ import { FileTable } from "../file-table";
 import { PageHeader } from "../page-header";
 import { RecycleBinButton } from "../recycle-bin-button";
 import { VersionLimitsCard } from "../version-limits-card";
+import { StaleVersionsCard, VersionPolicyCard, VersionTrimCard } from "../version-management";
 import { RetentionCard } from "../retention-card";
 import { INSIGHT_ICONS } from "../insight-icons";
 import { useInsights } from "@/hooks/use-insights";
@@ -203,7 +204,14 @@ export function OptimizeView() {
               emptyDescription="In dieser Kategorie gibt es aktuell keine Einsparmöglichkeiten."
             />
           )}
-          {active.id === "versions" && <VersionLimitsCard />}
+          {active.id === "versions" && (
+            <>
+              <VersionTrimCard />
+              <StaleVersionsCard />
+              <VersionPolicyCard />
+              <VersionLimitsCard />
+            </>
+          )}
         </section>
       </div>
     </div>

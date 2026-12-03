@@ -29,6 +29,7 @@ import { RulesView } from "./views/rules-view";
 import { HistoryView } from "./views/history-view";
 import { ReviewsView } from "./views/reviews-view";
 import { ReportButton } from "./report-button";
+import { ReportScheduleHost } from "./dialogs/report-schedule-dialog";
 import { WorkspaceTour } from "./onboarding/workspace-tour";
 import { Spinner } from "@/components/ui/spinner";
 import { WaitingNotice } from "./scan-screen";
@@ -192,6 +193,7 @@ export function Workspace() {
         </div>
       </SidebarInset>
       <WorkspaceTour />
+      <ReportScheduleHost />
     </SidebarProvider>
   );
 }

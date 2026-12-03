@@ -6,6 +6,7 @@ import {
   CircleAlertIcon,
   CopyPlusIcon,
   ListFilterIcon,
+  MailIcon,
   PencilIcon,
   PlusIcon,
   Trash2Icon,
@@ -16,6 +17,8 @@ import { Button } from "@/components/ui/button";
 import { BulkActionDialog } from "../bulk-action-dialog";
 import { RuleEditorDialog } from "../dialogs/rule-editor-dialog";
 import { JobDialog } from "../dialogs/job-dialog";
+import { useReportScheduleDialog } from "../dialogs/report-schedule-dialog";
+import { useReportSchedules } from "@/lib/report-mail";
 import { FileTable, type FileRow } from "../file-table";
 import { PageHeader } from "../page-header";
 import { formatBytes, formatNumber, formatRelative } from "@/lib/format";
@@ -60,6 +63,8 @@ export function RulesView() {
   const [jobDraft, setJobDraft] = useState<CleanupJob | null>(null);
   const mode = useApp((s) => s.mode);
   const jobs = useJobs((s) => s.jobs).filter((j) => j.demo === (mode === "demo"));
+  const reports = useReportSchedules((s) => s.schedules).filter((r) => r.demo === (mode === "demo"));
+  const openReport = useReportScheduleDialog((s) => s.open);
 
   const now = Date.parse(scan.scannedAt);
   const matches = useMemo(() => {
@@ -99,10 +104,30 @@ export function RulesView() {
               </nav>
             </div>
           )}
-          {jobs.length > 0 && (
+          {jobs.length + reports.length > 0 && (
             <div>
               <div className="mb-1.5 px-1 text-xs font-medium text-muted-foreground">Automatisch</div>
               <nav className="flex flex-col gap-0.5 rounded-xl border bg-card p-1.5" aria-label="Aufräum-Jobs">
+                {reports.map((r) => (
+                  <button
+                    key={r.id}
+                    onClick={() => openReport(r)}
+                    className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-muted/60"
+                  >
+                    {r.runs[0] && !r.runs[0].ok ? (
+                      <CircleAlertIcon className="size-4 shrink-0 text-destructive" />
+                    ) : (
+                      <MailIcon className="size-4 shrink-0 text-muted-foreground" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-medium">Bericht · {r.site.name}</div>
+                      <div className="truncate text-xs text-muted-foreground">
+                        {r.recipients.length === 1 ? r.recipients[0] : `${r.recipients.length} Empfänger`} ·{" "}
+                        {r.enabled ? `nächster Versand ${formatRelative(r.nextRunAt)}` : "pausiert"}
+                      </div>
+                    </div>
+                  </button>
+                ))}
                 {jobs.map((job) => (
                   <button
                     key={job.id}

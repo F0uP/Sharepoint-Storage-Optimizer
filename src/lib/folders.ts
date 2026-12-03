@@ -92,6 +92,18 @@ export function isInFolder(file: Pick<SpFile, "path">, folder: string): boolean 
   return file.path === folder || file.path.startsWith(`${folder}/`);
 }
 
+/**
+ * The library a folder path belongs to – the longest matching name, since subsite libraries are named
+ * "Subsite/Library". undefined for paths above any library (e.g. a subsite itself).
+ */
+export function libraryOf<T extends { name: string }>(drives: T[], path: string): T | undefined {
+  let best: T | undefined;
+  for (const d of drives) {
+    if ((path === d.name || path.startsWith(`${d.name}/`)) && d.name.length > (best?.name.length ?? -1)) best = d;
+  }
+  return best;
+}
+
 /** Folders whose name contains the query, at any depth, largest first. */
 export function searchFolders(tree: FolderTree, query: string, limit = 200): FolderNode[] {
   const q = query.trim().toLowerCase();

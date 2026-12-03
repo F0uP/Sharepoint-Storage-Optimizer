@@ -70,6 +70,46 @@ describe("POST /api/sharepoint", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  const trim = (batchDeleteParameters: Record<string, number>) => ({
+    siteUrl: "https://contoso.sharepoint.com/sites/marketing",
+    path: "/_api/site/StartDeleteFileVersionsByMode",
+    method: "POST",
+    body: { batchDeleteParameters },
+  });
+
+  it("starts a site-wide version trim job with exactly the chosen mode", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const body = { BatchDeleteMode: 1, DeleteOlderThanDays: -1, MajorVersionLimit: 100, MajorWithMinorVersionsLimit: 10 };
+    expect((await call(trim(body))).status).toBe(200);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("https://contoso.sharepoint.com/sites/marketing/_api/site/StartDeleteFileVersionsByMode");
+    expect(init.headers).toMatchObject({ "Content-Type": "application/json;odata=nometadata" });
+    expect(init.headers["Content-Length"]).toBeUndefined();
+    expect(JSON.parse(init.body)).toEqual({ batchDeleteParameters: body });
+  });
+
+  it.each([
+    ["versions younger than 30 days", { BatchDeleteMode: 0, DeleteOlderThanDays: 7, MajorVersionLimit: -1, MajorWithMinorVersionsLimit: -1 }],
+    ["an unknown mode", { BatchDeleteMode: 3, DeleteOlderThanDays: -1, MajorVersionLimit: -1, MajorWithMinorVersionsLimit: -1 }],
+    ["no version kept", { BatchDeleteMode: 1, DeleteOlderThanDays: -1, MajorVersionLimit: 0, MajorWithMinorVersionsLimit: 0 }],
+    ["mixed modes", { BatchDeleteMode: 2, DeleteOlderThanDays: 90, MajorVersionLimit: -1, MajorWithMinorVersionsLimit: -1 }],
+  ])("rejects a trim job that would delete %s", async (_, body) => {
+    vi.stubGlobal("fetch", vi.fn());
+    expect((await call(trim(body))).status).toBe(400);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("sets the version policy of all libraries", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const policy = { ...valid, path: "/_api/site/StartSetVersionPolicyForDocLibs" };
+    expect((await call({ ...policy, body: { enableAutoTrim: true, majorVersionLimit: -1, majorWithMinorVersionsLimit: -1, expireAfterDays: -1 } })).status).toBe(200);
+    expect((await call({ ...policy, body: { enableAutoTrim: false, majorVersionLimit: 100, majorWithMinorVersionsLimit: 10, expireAfterDays: 0 } })).status).toBe(200);
+    expect((await call({ ...policy, body: { enableAutoTrim: false, majorVersionLimit: 100, majorWithMinorVersionsLimit: 10, expireAfterDays: 5 } })).status).toBe(400);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("allows OData filters with dots in the query string", async () => {
     const fetchMock = vi.fn().mockResolvedValue(Response.json({ value: [] }));
     vi.stubGlobal("fetch", fetchMock);

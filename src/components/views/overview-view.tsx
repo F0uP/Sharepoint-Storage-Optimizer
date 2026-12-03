@@ -18,12 +18,15 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { PageHeader } from "../page-header";
 import { RecycleBinButton } from "../recycle-bin-button";
 import { FolderExplorer } from "../folder-explorer";
+import { StorageBreakdownCard } from "../overview/storage-breakdown-card";
+import { useStorageBreakdown } from "@/hooks/use-storage-breakdown";
 import { INSIGHT_ICONS } from "../insight-icons";
 import { AgeChart, FolderBars, StorageSplit, TrendChart } from "../overview/charts";
 import { useInsights } from "@/hooks/use-insights";
 import { ageStats, categoryStats, folderStats } from "@/lib/analysis";
 import { CATEGORY_META } from "@/lib/file-types";
 import { describeForecast, forecast, pricePerGb, yearlyCost } from "@/lib/costs";
+import { growthAlert } from "@/lib/growth";
 import { formatBytes, formatCurrency, formatDate, formatNumber, formatPercent } from "@/lib/format";
 import { useSettings } from "@/lib/settings";
 import { quotaUsage } from "@/lib/quota";
@@ -73,6 +76,8 @@ export function OverviewView() {
   const delta = trendDelta(trend);
   const price = pricePerGb(useSettings((s) => s.settings));
   const prediction = useMemo(() => forecast(trend), [trend]);
+  const growthThreshold = Number(useSettings((s) => s.settings.growthAlertGb));
+  const growth = useMemo(() => growthAlert(trend, growthThreshold), [trend, growthThreshold]);
   const [explorer, setExplorer] = useState<{ open: boolean; start: string | null }>({ open: false, start: null });
   const quota = scan.quota;
 
@@ -83,6 +88,8 @@ export function OverviewView() {
   const scannedBytes = useMemo(() => scan.files.reduce((s, f) => s + f.size, 0), [scan.files]);
 
   const versionInsight = insights.find((i) => i.id === "versions");
+  const { breakdown } = useStorageBreakdown();
+  const siteVersions = breakdown?.segments.find((s) => s.id === "versions")?.bytes ?? 0;
   const usage = quotaUsage(quota);
   const usageColor = usage === undefined ? undefined : usage > 0.9 ? "var(--destructive)" : usage > 0.75 ? "var(--warning)" : "var(--foreground)";
   const quickWins = insights
@@ -167,11 +174,19 @@ export function OverviewView() {
         <Stat
           label="Alte Versionen"
           icon={HistoryIcon}
-          value={versionInsight && scan.versionsScannedAt ? formatBytes(versionInsight.savings) : "–"}
+          value={
+            versionInsight && scan.versionsScannedAt
+              ? formatBytes(versionInsight.savings)
+              : siteVersions
+                ? formatBytes(siteVersions)
+                : "–"
+          }
           sub={
             scan.versionsScannedAt
-              ? `in ${formatNumber(versionInsight?.rows.length ?? 0)} Dateien`
-              : "Versionsverlauf noch nicht analysiert"
+              ? `in ${formatNumber(versionInsight?.rows.length ?? 0)} Dateien analysiert${siteVersions ? ` · laut SharePoint ${formatBytes(siteVersions)} insgesamt` : ""}`
+              : siteVersions
+                ? "laut SharePoint – welche Dateien betroffen sind, zeigt die Analyse"
+                : "Versionsverlauf noch nicht analysiert"
           }
         >
           <Button variant="outline" size="sm" onClick={() => setView("optimize", { insight: "versions" })}>
@@ -179,6 +194,8 @@ export function OverviewView() {
           </Button>
         </Stat>
       </div>
+
+      <StorageBreakdownCard />
 
       {quickWins.length > 0 && (
         <section>
@@ -278,6 +295,19 @@ export function OverviewView() {
                     {describeForecast(prediction)}
                   </span>
                 </div>
+                {growth && (
+                  <p
+                    className="mt-3 flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 p-2.5 text-xs text-pretty"
+                    role="status"
+                    data-testid="growth-alert"
+                  >
+                    <TrendingUpIcon className="mt-px size-3.5 shrink-0 text-warning" />
+                    <span>
+                      <span className="font-medium">Ungewöhnliches Wachstum:</span> +{formatBytes(growth.bytes)} in{" "}
+                      {Math.round(growth.days)} Tagen. Woher es kommt, zeigt der Ordner-Explorer mit „Alte Versionen ermitteln“.
+                    </span>
+                  </p>
+                )}
               </>
             ) : (
               <div className="grid h-60 place-items-center rounded-lg border border-dashed text-center text-sm text-muted-foreground">

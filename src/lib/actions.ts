@@ -1,6 +1,10 @@
 import { toast } from "sonner";
 import { backupSegments, type BackupLayout } from "./backup";
 import { incompleteLibraries } from "./completeness";
+import { libraryOf } from "./folders";
+import type { SiteMetrics, StorageMetrics } from "./storage-breakdown";
+import { useVersionJobs } from "./version-jobs";
+import { describePolicy, isUnchangedFor, TRIM_CHOICES, type JobProgress, type TrimPlan, type VersionPolicy } from "./version-trim";
 import type { BackupCopy } from "./csv";
 import { demoTrend } from "./demo";
 import { desktopBridge, type CompressQuality } from "./desktop";
@@ -79,6 +83,8 @@ export async function openSite(site: SiteRef, full = false) {
     if (cached.scan) {
       void useApp.getState().setScan(cached.scan, cached.ai ?? null);
       void loadSiteData(site, cached.scan, false);
+      // the storage breakdown right away – the update of a large site can take a while
+      void inspectStorage(site, cached.scan, "never");
       void refreshSite({ quiet: true });
       return;
     }
@@ -138,7 +144,7 @@ async function fullScan(site: SiteRef, controller: AbortController, live: boolea
     const cached = await show(result);
     void loadSiteData(site, result, true);
     if (wasShown) toast.success("Site vollständig eingelesen", { description: `${formatNumber(result.files.length)} Dateien` });
-    void checkCompleteness(site, result, true);
+    void inspectStorage(site, result, "always");
     // the saved progress is only needed until the result itself is cached
     if (cached) await clearCheckpoint(site.id);
   } catch (e) {
@@ -169,26 +175,45 @@ async function fullScan(site: SiteRef, controller: AbortController, live: boolea
 const completenessWarned = new Set<string>();
 
 /**
- * Compares what was read with the number of items SharePoint counts per library and warns about clear gaps.
- * `force`: after a complete read the check always reports, after an update only once per session.
+ * Loads SharePoint's storage metrics of the site. They explain the quota (old versions, retention) and show
+ * whether the scan found every file. `warn` about missing files: "always" after a complete read, "once" per
+ * session after an update, "never" for a scan just loaded from the cache.
  */
-async function checkCompleteness(site: SiteRef, scan: ScanResult, force: boolean) {
-  if (useApp.getState().mode !== "live" || scan.partial || (!force && completenessWarned.has(site.id))) return;
-  const counts = await source()
-    .libraryItemCounts(site, scan.drives)
-    .catch(() => new Map<string, number>());
-  const gaps = incompleteLibraries(scan.drives, counts);
-  if (!gaps.length || useApp.getState().site?.id !== site.id) return;
+async function inspectStorage(site: SiteRef, scan: ScanResult, warn: "always" | "once" | "never") {
+  if (!useApp.getState().mode || scan.partial) return;
+  useApp.getState().setMetrics(useApp.getState().metrics, true);
+  let metrics: SiteMetrics | null = null;
+  try {
+    metrics = await source().siteMetrics(site, scan);
+  } catch (e) {
+    console.warn("Speicherdaten nicht verfügbar", e);
+  }
+  const store = useApp.getState();
+  if (store.site?.id !== site.id) return;
+  store.setMetrics(metrics ?? store.metrics, false);
+
+  if (!metrics || store.mode !== "live" || warn === "never" || (warn === "once" && completenessWarned.has(site.id))) return;
+  const gaps = incompleteLibraries(scan.drives, metrics.libraries);
+  if (!gaps.length) return;
   completenessWarned.add(site.id);
   const [first] = gaps;
   const more = gaps.length > 1 ? ` Dazu ${plural(gaps.length - 1, "weitere Bibliothek", "weitere Bibliotheken")}.` : "";
   toast.warning("Site möglicherweise nicht vollständig eingelesen", {
     description:
-      `„${first.name}“: SharePoint zählt ${formatNumber(first.expected)} Elemente, eingelesen wurden ${formatNumber(first.read)}.${more}` +
+      `„${first.name}“: SharePoint zählt ${formatNumber(first.expected)} Dateien, eingelesen wurden ${formatNumber(first.read)}.${more}` +
       " Mögliche Ursachen: fehlende Leserechte auf einzelnen Ordnern oder ein unterbrochener Scan.",
     action: { label: "Komplett neu einlesen", onClick: () => void openSite(site, true) },
     duration: 60_000,
   });
+}
+
+/** Storage metrics of a folder of the open site (old versions included); null when it is no library folder. */
+export async function loadFolderMetrics(path: string): Promise<StorageMetrics | null> {
+  const { site, scan } = useApp.getState();
+  const drive = scan && libraryOf(scan.drives, path);
+  if (!site || !scan || !drive) return null;
+  const relative = path === drive.name ? "" : path.slice(drive.name.length + 1);
+  return source().folderMetrics(site, scan, drive, relative);
 }
 
 /** Back to the site picker – stops a running scan or update; an interrupted scan keeps its progress. */
@@ -238,7 +263,7 @@ export async function refreshSite({ quiet = false }: { quiet?: boolean } = {}) {
     const { scan, changes } = mergeScan(base, useApp.getState().scan!, result);
     await useApp.getState().applySync(scan);
     void loadSiteData(site, scan, true);
-    void checkCompleteness(site, scan, false);
+    void inspectStorage(site, scan, "once");
     if (!quiet || changes.added + changes.changed + changes.removed > 0) {
       toast.success("Site aktualisiert", { description: describeChanges(changes) });
     }
@@ -389,8 +414,9 @@ export async function scanVersionsAction(onProgress?: Progress) {
   if (!scan) return;
   const bySize = scan.files.toSorted((a, b) => b.size - a.size);
   const targets = new Map<string, SpFile>();
-  for (const f of bySize.slice(0, 300)) targets.set(f.id, f);
-  for (const f of bySize.filter((f) => OFFICE_EXT.has(f.ext)).slice(0, 300)) targets.set(f.id, f);
+  // every version counts in full – the largest files and Office documents (saved most often) hold most of it
+  for (const f of bySize.slice(0, 1000)) targets.set(f.id, f);
+  for (const f of bySize.filter((f) => OFFICE_EXT.has(f.ext)).slice(0, 1000)) targets.set(f.id, f);
 
   try {
     const map = await source().scanVersions([...targets.values()], onProgress);
@@ -446,6 +472,151 @@ export async function setVersionLimitAction(setting: LibraryVersionSetting, limi
     toast.error("Versionslimit konnte nicht gesetzt werden", { description: errorMessage(e) });
     return false;
   }
+}
+
+/* ------------------------------------------- site-wide version management */
+
+export async function loadVersionPolicy(): Promise<VersionPolicy | null> {
+  const { site } = useApp.getState();
+  return site ? source().getVersionPolicy(site) : null;
+}
+
+/** Applies a version policy to new and existing libraries of the open site. */
+export async function setVersionPolicyAction(policy: Exclude<VersionPolicy, { mode: "tenant" }>) {
+  const { site } = useApp.getState();
+  if (!site) return false;
+  try {
+    await source().setVersionPolicy(site, policy);
+    record("version-limit", [], 0, { note: `Ganze Site: ${describePolicy(policy)}` });
+    toast.success("Versionsgrenzen gesetzt", {
+      description: `${describePolicy(policy)} – für neue Bibliotheken sofort, für bestehende per SharePoint-Job.`,
+    });
+    return true;
+  } catch (e) {
+    toast.error("Versionsgrenzen konnten nicht gesetzt werden", { description: errorMessage(e) });
+    return false;
+  }
+}
+
+export async function versionPolicyProgress(): Promise<JobProgress | null> {
+  const { site } = useApp.getState();
+  return site ? source().versionPolicyProgress(site) : null;
+}
+
+/** Starts SharePoint's job that permanently trims old versions in every library of the open site. */
+export async function startVersionTrimAction(plan: TrimPlan) {
+  const { site, mode } = useApp.getState();
+  if (!site) return false;
+  try {
+    await source().startVersionTrim(site, plan);
+    useVersionJobs.getState().started(site.id, { plan, startedAt: new Date().toISOString(), demo: mode === "demo" });
+    toast.success("Versionen werden gekürzt", {
+      description: "SharePoint arbeitet die Bibliotheken im Hintergrund ab – das kann bei großen Sites Stunden dauern.",
+    });
+    return true;
+  } catch (e) {
+    toast.error("Kürzen konnte nicht gestartet werden", { description: errorMessage(e) });
+    return false;
+  }
+}
+
+export async function cancelVersionTrimAction() {
+  const { site } = useApp.getState();
+  if (!site) return;
+  try {
+    await source().cancelVersionTrim(site);
+    useVersionJobs.getState().handled(site.id);
+    toast.info("Kürzen gestoppt", { description: "Bereits gelöschte Versionen bleiben gelöscht." });
+  } catch (e) {
+    toast.error("Kürzen konnte nicht gestoppt werden", { description: errorMessage(e) });
+  }
+}
+
+/**
+ * Progress of the trim job of the open site. When a job started here has finished, its result is taken over
+ * once: history entry, fresh quota and storage breakdown, and the per-file version figures are read again.
+ */
+export async function versionTrimProgress(): Promise<JobProgress | null> {
+  const { site } = useApp.getState();
+  if (!site) return null;
+  const progress = await source().versionTrimProgress(site);
+  const job = useVersionJobs.getState().trims[site.id];
+  if (progress.state !== "done" || !job || job.handled) return progress;
+  useVersionJobs.getState().handled(site.id);
+  const released = progress.releasedBytes ?? 0;
+  record("versions", [], released, { note: `Ganze Site: ${TRIM_CHOICES.find((c) => sameTrimPlan(c.plan, job.plan))?.label ?? "alte Versionen gekürzt"}` });
+  toast.success("Versionen gekürzt", {
+    description: released ? `${formatBytes(released)} freigegeben.` : "SharePoint hat den Job abgeschlossen.",
+  });
+  const { scan, mode } = useApp.getState();
+  if (mode === "demo" && scan?.quota && released) {
+    useApp.getState().setQuota({ ...scan.quota, used: Math.max(0, scan.quota.used - released), remaining: scan.quota.remaining + released });
+  } else void refreshQuota();
+  const now = useApp.getState().scan;
+  if (now) void inspectStorage(site, now, "never");
+  if (now?.versionsScannedAt) void scanVersionsAction();
+  return progress;
+}
+
+const sameTrimPlan = (a: TrimPlan, b: TrimPlan) => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * Deletes all old versions of the analysed files that have not been changed for at least `days` days – finished
+ * files need no history. Into the recycle bin (each version by its label, restorable in SharePoint for 93 days)
+ * or permanently (all versions of a file in one call). Files still being worked on are not touched.
+ */
+export async function deleteStaleVersionsAction(days: number, permanent: boolean, onProgress?: Progress) {
+  const { scan } = useApp.getState();
+  if (!scan) return;
+  const now = Date.now();
+  const targets = scan.files.filter((f) => (f.versionCount ?? 1) > 1 && isUnchangedFor(f, days, now));
+  if (!targets.length) {
+    toast.info("Nichts zu löschen", { description: `Keine analysierte Datei mit alten Versionen ist seit ${formatNumber(days)} Tagen unverändert.` });
+    return;
+  }
+  const note = `Alle alten Versionen von Dateien, die seit ${formatNumber(days)} Tagen unverändert sind`;
+  try {
+    if (permanent) {
+      const result = await source().cleanVersions(targets, onProgress);
+      const ok = new Set(result.succeeded);
+      const cleaned = targets.filter((f) => ok.has(f.id));
+      const freed = cleaned.reduce((s, f) => s + (f.versionBytes ?? 0), 0);
+      useApp.getState().clearVersions(result.succeeded);
+      if (cleaned.length) {
+        record("versions", cleaned, freed, { permanent: true, note });
+        toast.success(`Alte Versionen von ${plural(cleaned.length, "Datei", "Dateien")} endgültig gelöscht`, {
+          description: `${formatBytes(freed)} freigegeben.`,
+        });
+      }
+      reportFailures(result, "bereinigt");
+    } else {
+      // deleting one by one needs the version labels of the analysis
+      const jobs = targets.flatMap((file) => {
+        const versions = (file.versionHistory ?? []).filter((v) => v.id);
+        return versions.length ? [{ file, versions }] : [];
+      });
+      if (jobs.length < targets.length) {
+        toast.warning(`${plural(targets.length - jobs.length, "Datei", "Dateien")} übersprungen`, {
+          description: "Ihr Versionsverlauf wurde mit einer älteren App-Version analysiert – einmal neu analysieren, dann klappt es.",
+        });
+      }
+      const result = await source().deleteVersions(jobs, false, onProgress);
+      useApp.getState().removeVersions(result.deleted, false);
+      const done = jobs.filter((j) => result.deleted.has(j.file.id));
+      const versions = [...result.deleted.values()].reduce((s, list) => s + list.length, 0);
+      const bytes = [...result.deleted.values()].flat().reduce((s, v) => s + v.bytes, 0);
+      if (done.length) {
+        record("versions", done.map((j) => j.file), bytes, { permanent: false, note });
+        toast.success(`${plural(versions, "Version", "Versionen")} in den Papierkorb verschoben`, {
+          description: `${formatBytes(bytes)} aus ${plural(done.length, "Datei", "Dateien")} – im SharePoint-Papierkorb 93 Tage wiederherstellbar; frei wird der Speicher beim Leeren.`,
+        });
+      }
+      reportFailures({ succeeded: [...result.deleted.keys()], failed: result.failed }, "bereinigt");
+    }
+  } catch (e) {
+    toast.error("Versionen konnten nicht gelöscht werden", { description: errorMessage(e) });
+  }
+  void refreshQuota();
 }
 
 /* ------------------------------------------------- backup & delete (desktop) */

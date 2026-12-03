@@ -1,13 +1,16 @@
 "use client";
 
-import { useDeferredValue, useMemo, useState } from "react";
-import { ArrowUpIcon, FileDownIcon, FolderIcon, FolderOpenIcon, LibraryIcon, ListIcon, SearchIcon } from "lucide-react";
+import { useDeferredValue, useEffect, useMemo, useState } from "react";
+import { ArrowUpIcon, FileDownIcon, FolderIcon, FolderOpenIcon, HistoryIcon, LibraryIcon, ListIcon, SearchIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useFolderReport } from "./report-button";
+import { useFolderMetrics, type FolderMetricsState } from "@/hooks/use-folder-metrics";
+import { versionBytes } from "@/lib/storage-breakdown";
 import { ancestors, folderTree, searchFolders, type FolderNode, type FolderTree } from "@/lib/folders";
 import { formatBytes, formatNumber, formatPercent, formatRelative } from "@/lib/format";
 import { useApp } from "@/lib/store";
@@ -49,12 +52,29 @@ function ExplorerBody({ tree, start, onClose }: { tree: FolderTree; start: strin
   const current = path ? tree.byPath.get(path) : undefined;
   const siteBytes = useMemo(() => tree.roots.reduce((s, r) => s + r.bytes, 0), [tree]);
   const searching = deferredQuery.trim().length > 0;
-  const items = useMemo(
+  const [sortBy, setSortBy] = useState<"files" | "total">("files");
+  const versions = useFolderMetrics(tree);
+  const listed = useMemo(
     () => (searching ? searchFolders(tree, deferredQuery) : (current?.children ?? tree.roots)),
     [searching, tree, deferredQuery, current],
   );
+  // with old versions: what a folder really costs – folders without figures yet count with their files
+  const totalOf = (node: FolderNode) => {
+    const m = versions.get(node.path);
+    return typeof m === "object" ? Math.max(m.totalBytes, node.bytes) : node.bytes;
+  };
+  const items = sortBy === "total" ? listed.toSorted((a, b) => totalOf(b) - totalOf(a)) : listed;
   const base = searching ? siteBytes : (current?.bytes ?? siteBytes);
   const trail = current ? ancestors(tree, current.path) : [];
+  const currentMetrics = current ? versions.get(current.path) : undefined;
+  const visible = items.slice(0, limit);
+  const anyKnown = visible.some((n) => typeof versions.get(n.path) === "object");
+
+  // the opened folder: its size with old versions
+  const { load } = versions;
+  useEffect(() => {
+    if (current) void load([current.path]);
+  }, [current, load]);
 
   function go(next: string | null) {
     setPath(next);
@@ -149,6 +169,7 @@ function ExplorerBody({ tree, start, onClose }: { tree: FolderTree; start: strin
                     davon {formatBytes(current.ownBytes)} in {formatNumber(current.ownCount)} Dateien direkt in diesem Ordner
                   </div>
                 )}
+                <VersionLine state={currentMetrics} />
               </div>
               <div className="flex gap-2">
                 <Button size="sm" onClick={() => void report.generate(current.path, tree)} disabled={report.busy !== null}>
@@ -162,15 +183,54 @@ function ExplorerBody({ tree, start, onClose }: { tree: FolderTree; start: strin
           </section>
         )}
 
+        {visible.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-3">
+            {anyKnown ? (
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                spacing={0}
+                value={sortBy}
+                onValueChange={(v) => v && setSortBy(v as "files" | "total")}
+                aria-label="Sortierung"
+              >
+                <ToggleGroupItem value="files" className="px-2.5 text-xs">
+                  Nach Dateien
+                </ToggleGroupItem>
+                <ToggleGroupItem value="total" className="px-2.5 text-xs">
+                  Inkl. Versionen
+                </ToggleGroupItem>
+              </ToggleGroup>
+            ) : (
+              <span className="text-xs text-muted-foreground">
+                {searching ? "Treffer" : current ? "Unterordner" : "Bibliotheken"} nach Größe der aktuellen Dateien
+              </span>
+            )}
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                void load(visible.map((n) => n.path));
+                setSortBy("total");
+              }}
+              disabled={visible.every((n) => versions.get(n.path) !== undefined)}
+            >
+              <HistoryIcon /> Alte Versionen ermitteln
+            </Button>
+          </div>
+        )}
+
         {items.length > 0 ? (
           <ul className="px-2 py-2" aria-label={searching ? "Suchergebnisse" : current ? `Unterordner von ${current.name}` : "Bibliotheken"}>
-            {items.slice(0, limit).map((node) => (
+            {visible.map((node) => (
               <FolderRow
                 key={node.path}
                 node={node}
                 base={base}
                 library={!searching && !current}
                 location={searching ? [siteName, ...node.path.split("/").slice(0, -1)].join(" / ") : undefined}
+                metrics={versions.get(node.path)}
                 busy={report.busy}
                 onOpen={() => go(node.path)}
                 onReport={() => void report.generate(node.path, tree)}
@@ -201,11 +261,37 @@ function ExplorerBody({ tree, start, onClose }: { tree: FolderTree; start: strin
   );
 }
 
+/** "inkl. alter Versionen 112 GB · davon Versionen 65 GB" – SharePoint's figure for the opened folder. */
+function VersionLine({ state }: { state: FolderMetricsState | undefined }) {
+  if (state === undefined || state === "unavailable") return null;
+  if (state === "loading") {
+    return (
+      <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
+        <Spinner className="size-3" /> Alte Versionen werden ermittelt …
+      </div>
+    );
+  }
+  const old = versionBytes(state);
+  return (
+    <div className="mt-1 text-xs tabular" data-testid="folder-versions">
+      <span className="font-medium">{formatBytes(state.totalBytes)}</span>
+      <span className="text-muted-foreground"> mit alten Versionen</span>
+      {old > 0 && (
+        <>
+          <span className="text-muted-foreground"> · davon </span>
+          <span className="font-medium text-warning">{formatBytes(old)} Versionen</span>
+        </>
+      )}
+    </div>
+  );
+}
+
 function FolderRow({
   node,
   base,
   library,
   location,
+  metrics,
   busy,
   onOpen,
   onReport,
@@ -215,6 +301,7 @@ function FolderRow({
   base: number;
   library: boolean;
   location?: string;
+  metrics?: FolderMetricsState;
   busy: string | null;
   onOpen(): void;
   onReport(): void;
@@ -246,6 +333,10 @@ function FolderRow({
             <span>{formatNumber(node.count)} Dateien</span>
             {node.children.length > 0 && <span>{formatNumber(node.children.length)} Unterordner</span>}
             {node.newest && <span className="hidden sm:inline">geändert {formatRelative(node.newest)}</span>}
+            {metrics === "loading" && <Spinner className="size-3 self-center" />}
+            {typeof metrics === "object" && versionBytes(metrics) > 0 && (
+              <span className="font-medium text-warning">+ {formatBytes(versionBytes(metrics))} Versionen</span>
+            )}
           </div>
         </div>
       </button>

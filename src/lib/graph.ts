@@ -7,17 +7,30 @@ import { APPROVAL_SCOPES, ARCHIVE_SCOPES, GRAPH_SCOPES, MAIL_SCOPES, sharePointS
 import { leafNameFilter, matchRecycleItems, type RecycleItem } from "./recycle-bin";
 import { withRetry, type RetryWait } from "./retry";
 import { scanSiteWith, type ScanOptions } from "./site-scan";
+import type { SiteMetrics, StorageMetrics } from "./storage-breakdown";
+import {
+  parseJobProgress,
+  parseVersionPolicy,
+  policyParameters,
+  trimParameters,
+  type JobProgress,
+  type OldVersion,
+  type TrimPlan,
+  type VersionPolicy,
+} from "./version-trim";
 import type {
   BulkResult,
   DriveSummary,
   LibraryVersionSetting,
   OwnerMail,
   Quota,
+  ReportMail,
   RetentionInfo,
   ScanProgress,
   ScanResult,
   SiteRef,
   SpFile,
+  VersionInfo,
 } from "./types";
 
 let client: Client | null = null;
@@ -199,7 +212,9 @@ export async function deleteFiles(
   return result;
 }
 
-interface VersionInfo {
+interface GraphVersion {
+  /** for SharePoint the version label, e.g. "3.0" */
+  id?: string;
   size?: number;
   lastModifiedDateTime?: string;
 }
@@ -208,25 +223,32 @@ interface VersionInfo {
 export async function scanVersions(
   files: SpFile[],
   onProgress?: (done: number, total: number) => void,
-): Promise<Map<string, { count: number; bytes: number }>> {
+): Promise<Map<string, VersionInfo>> {
   const requests: BatchRequest[] = files.map((f, i) => ({
     id: String(i),
     method: "GET",
     url: `/drives/${f.driveId}/items/${f.id}/versions`,
   }));
   const responses = await runBatched(requests, onProgress);
-  const out = new Map<string, { count: number; bytes: number }>();
+  const out = new Map<string, VersionInfo>();
   files.forEach((f, i) => {
     const r = responses.get(String(i));
     if (!r || r.status !== 200) return;
-    const versions = ((r.body?.value ?? []) as VersionInfo[]).toSorted(
+    const versions = ((r.body?.value ?? []) as GraphVersion[]).toSorted(
       (a, b) => Date.parse(b.lastModifiedDateTime ?? "") - Date.parse(a.lastModifiedDateTime ?? ""),
     );
-    const bytes = versions.slice(1).reduce((s, v) => s + Number(v.size ?? 0), 0);
-    out.set(f.id, { count: versions.length, bytes });
+    const old = versions
+      .slice(1)
+      .map((v) => ({ bytes: Number(v.size ?? 0), at: Date.parse(v.lastModifiedDateTime ?? "") || 0, id: v.id ?? undefined }));
+    const bytes = old.reduce((s, v) => s + v.bytes, 0);
+    // capped – files can keep up to 50,000 versions; the newest matter for the trim estimate
+    out.set(f.id, { count: versions.length, bytes, history: old.slice(0, MAX_HISTORY) });
   });
   return out;
 }
+
+/** old versions kept per file for the trim estimate */
+const MAX_HISTORY = 1000;
 
 /* ------------------------------------------------- SharePoint REST (via proxy) */
 
@@ -251,6 +273,55 @@ async function sharePointRest(
     throw new Error(explainSharePointError(data?.error ?? `SharePoint-Fehler (HTTP ${res.status})`));
   }
   return data;
+}
+
+export interface VersionDeletion {
+  /** removed versions per file id */
+  deleted: Map<string, OldVersion[]>;
+  failed: { id: string; error: string }[];
+}
+
+/**
+ * Deletes single old versions by their label – into the recycle bin (restorable for 93 days) or permanently.
+ * The current version is never touched: it is not part of the history.
+ */
+export async function deleteVersions(
+  jobs: { file: SpFile; versions: OldVersion[] }[],
+  permanent: boolean,
+  onProgress?: (done: number, total: number) => void,
+): Promise<VersionDeletion> {
+  const idResponses = await runBatched(
+    jobs.map((j, i) => ({ id: String(i), method: "GET" as const, url: `/drives/${j.file.driveId}/items/${j.file.id}?$select=id,sharepointIds` })),
+  );
+  const method = permanent ? "DeleteByLabel" : "RecycleByLabel";
+  const result: VersionDeletion = { deleted: new Map(), failed: [] };
+  const failedFiles = new Set<string>();
+  const queue = jobs.flatMap((job, i) => job.versions.map((version) => ({ job, version, r: idResponses.get(String(i)) })));
+  const total = queue.length;
+  let done = 0;
+  const worker = async () => {
+    for (let item = queue.shift(); item; item = queue.shift()) {
+      const { job, version, r } = item;
+      const ids = r?.body?.sharepointIds as { listItemUniqueId?: string; siteUrl?: string } | undefined;
+      try {
+        if (!ids?.listItemUniqueId || !ids.siteUrl) throw new Error(errorOf(r));
+        const label = encodeURIComponent(version.id!.replace(/'/g, "''"));
+        await sharePointRest(ids.siteUrl, `/_api/web/GetFileById('${ids.listItemUniqueId}')/versions/${method}(versionlabel='${label}')`);
+        const list = result.deleted.get(job.file.id) ?? [];
+        list.push(version);
+        result.deleted.set(job.file.id, list);
+      } catch (e) {
+        // one message per file is enough
+        if (!failedFiles.has(job.file.id)) {
+          failedFiles.add(job.file.id);
+          result.failed.push({ id: job.file.id, error: e instanceof Error ? e.message : String(e) });
+        }
+      }
+      onProgress?.(++done, total);
+    }
+  };
+  await Promise.all(Array.from({ length: 4 }, worker));
+  return result;
 }
 
 /** Deletes all previous versions of each file (current version stays untouched). */
@@ -326,27 +397,50 @@ export async function getVersionSettings(site: SiteRef, drives: DriveSummary[]):
   return out;
 }
 
+/** SharePoint's storage metrics of a folder (subfolders included); never opens a sign-in window. */
+async function storageMetricsAt(siteUrl: string, path: string): Promise<StorageMetrics> {
+  const data = await sharePointRest(siteUrl, path, "GET", undefined, false);
+  const metrics = { files: Number(data.TotalFileCount), currentBytes: Number(data.TotalFileStreamSize), totalBytes: Number(data.TotalSize) };
+  if (!Object.values(metrics).every(Number.isFinite)) throw new Error("Unerwartete Speicherdaten von SharePoint");
+  return metrics;
+}
+
 /**
- * Number of items SharePoint itself counts per library (files and folders, as in "Site contents"). Compared with
- * what a scan read, it shows whether the scan is complete. Libraries whose count is not available (e.g. app
- * access without certificate) are missing from the result.
+ * Storage metrics of every scanned library and of the retention library – what the quota is made of (old
+ * versions!) and whether the scan found every file. Libraries whose metrics are not available (e.g. app access
+ * without certificate, missing consent) are missing from the result.
  */
-export async function libraryItemCounts(site: SiteRef, drives: DriveSummary[]): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
-  if (!drives.length || (isAppAuth() && !hasCertificate())) return out;
-  const lists = await runBatched(drives.map((d, i) => ({ id: String(i), method: "GET" as const, url: `/drives/${d.id}/list?$select=id` })));
-  for (const [i, drive] of drives.entries()) {
-    const listId = lists.get(String(i))?.body?.id;
-    if (typeof listId !== "string") continue;
-    try {
-      const data = await sharePointRest(drive.siteUrl ?? site.webUrl, `/_api/web/lists(guid'${listId}')?$select=ItemCount`, "GET", undefined, false);
-      const count = Number(data.ItemCount);
-      if (Number.isFinite(count)) out.set(drive.id, count);
-    } catch (e) {
-      console.warn(`Elementzahl von „${drive.name}“ nicht verfügbar`, e);
+export async function siteMetrics(site: SiteRef, scan: ScanResult): Promise<SiteMetrics> {
+  const libraries = new Map<string, StorageMetrics>();
+  if (!scan.drives.length || (isAppAuth() && !hasCertificate())) return { libraries };
+  const lists = await runBatched(scan.drives.map((d, i) => ({ id: String(i), method: "GET" as const, url: `/drives/${d.id}/list?$select=id` })));
+  const queue = scan.drives.map((drive, i) => ({ drive, listId: lists.get(String(i))?.body?.id }));
+  const worker = async () => {
+    for (let job = queue.shift(); job; job = queue.shift()) {
+      if (typeof job.listId !== "string") continue;
+      try {
+        const path = `/_api/web/lists(guid'${job.listId}')/RootFolder/StorageMetrics`;
+        libraries.set(job.drive.id, await storageMetricsAt(job.drive.siteUrl ?? site.webUrl, path));
+      } catch (e) {
+        console.warn(`Speicherdaten von „${job.drive.name}“ nicht verfügbar`, e);
+      }
     }
-  }
-  return out;
+  };
+  const [hold] = await Promise.all([preservationHold(site, false).catch(() => undefined), ...Array.from({ length: 4 }, worker)]);
+  return { libraries, hold };
+}
+
+/** Server-relative path of a folder of a library – SharePoint addresses folders by it. */
+function folderPath(drive: DriveSummary, relative: string): string {
+  const root = decodeURIComponent(new URL(drive.webUrl).pathname).replace(/\/$/, "");
+  return relative ? `${root}/${relative}` : root;
+}
+
+/** Storage metrics of one folder, old versions included. `relative`: path below the library root. */
+export async function folderMetrics(site: SiteRef, _scan: ScanResult, drive: DriveSummary, relative: string): Promise<StorageMetrics> {
+  // GetFolderByServerRelativePath copes with "#" and "%" in names; quotes are doubled, slashes stay readable
+  const value = encodeURIComponent(folderPath(drive, relative).replace(/'/g, "''")).replace(/%2F/gi, "/");
+  return storageMetricsAt(drive.siteUrl ?? site.webUrl, `/_api/web/GetFolderByServerRelativePath(decodedurl='${value}')/StorageMetrics`);
 }
 
 /** Limits the number of major versions a library keeps (applies to new versions). */
@@ -355,6 +449,48 @@ export async function setVersionLimit(site: SiteRef, setting: LibraryVersionSett
     EnableVersioning: true,
     MajorVersionLimit: limit,
   });
+}
+
+/* ------------------------------------------- site-wide version management */
+
+/** What SharePoint keeps for new libraries of the site (the policy applied by setVersionPolicy). */
+export async function getVersionPolicy(site: SiteRef): Promise<VersionPolicy> {
+  const data = await sharePointRest(site.webUrl, "/_api/site/VersionPolicyForNewLibrariesTemplate?$expand=VersionPolicies", "GET");
+  return parseVersionPolicy(data);
+}
+
+/**
+ * Applies a version policy to the whole site: as template for new libraries and, through a SharePoint job,
+ * to every existing library. Existing old versions stay – trimming them is a separate job.
+ */
+export async function setVersionPolicy(site: SiteRef, policy: Exclude<VersionPolicy, { mode: "tenant" }>): Promise<void> {
+  const template = "/_api/site/VersionPolicyForNewLibrariesTemplate";
+  if (policy.mode === "automatic") await sharePointRest(site.webUrl, `${template}/SetAutoExpiration`);
+  else if (policy.expireAfterDays > 0) {
+    await sharePointRest(site.webUrl, `${template}/SetExpireAfter`, "POST", {
+      majorVersionLimit: policy.majorVersionLimit,
+      expireAfterDays: policy.expireAfterDays,
+    });
+  } else await sharePointRest(site.webUrl, `${template}/SetNoExpiration`, "POST", { majorVersionLimit: policy.majorVersionLimit });
+  await sharePointRest(site.webUrl, "/_api/site/StartSetVersionPolicyForDocLibs", "POST", policyParameters(policy));
+}
+
+export async function versionPolicyProgress(site: SiteRef): Promise<JobProgress> {
+  return parseJobProgress(await sharePointRest(site.webUrl, "/_api/site/GetProgressForSetVersionPolicyForDocLibs"));
+}
+
+/** Starts SharePoint's job that trims old versions in every library of the site – permanently. */
+export async function startVersionTrim(site: SiteRef, plan: TrimPlan): Promise<void> {
+  await sharePointRest(site.webUrl, "/_api/site/StartDeleteFileVersionsByMode", "POST", { batchDeleteParameters: trimParameters(plan) });
+}
+
+export async function versionTrimProgress(site: SiteRef): Promise<JobProgress> {
+  return parseJobProgress(await sharePointRest(site.webUrl, "/_api/site/GetProgressForDeleteFileVersions"));
+}
+
+/** Stops a running trim job – versions it already deleted stay deleted. */
+export async function cancelVersionTrim(site: SiteRef): Promise<void> {
+  await sharePointRest(site.webUrl, "/_api/site/CancelDeleteFileVersions");
 }
 
 /* ------------------------------------------------------------- restore */
@@ -485,6 +621,43 @@ export async function sendMails(mails: OwnerMail[], onProgress?: (done: number, 
   return result;
 }
 
+/** Graph takes attachments up to 3 MB in one request – a report is far smaller. */
+const MAX_ATTACHMENT = 3 * 1024 ** 2;
+
+/** One mail to several recipients with a file attached (the scheduled storage report). */
+export async function sendReportMail(mail: ReportMail): Promise<void> {
+  const sender = isAppAuth() ? appMailSender() : "me";
+  if (!sender) {
+    throw new Error("Im App-Zugriff gibt es kein eigenes Postfach – lege unter Einstellungen → Microsoft 365 ein Absender-Postfach fest.");
+  }
+  if (mail.attachment.base64.length * 0.75 > MAX_ATTACHMENT) throw new Error("Der Bericht ist zu groß für den Mailversand (über 3 MB).");
+  const endpoint = `https://graph.microsoft.com/v1.0/${sender === "me" ? "me" : `users/${encodeURIComponent(sender)}`}/sendMail`;
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${await getToken(MAIL_SCOPES)}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      message: {
+        subject: mail.subject,
+        body: { contentType: "HTML", content: mail.html },
+        toRecipients: mail.to.map((address) => ({ emailAddress: { address } })),
+        attachments: [
+          {
+            "@odata.type": "#microsoft.graph.fileAttachment",
+            name: mail.attachment.name,
+            contentType: mail.attachment.contentType,
+            contentBytes: mail.attachment.base64,
+          },
+        ],
+      },
+      saveToSentItems: true,
+    }),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data?.error?.message ?? `Mail konnte nicht gesendet werden (HTTP ${res.status})`);
+  }
+}
+
 /* ------------------------------------------------------------- previews */
 
 /** Medium preview images (pre-authenticated URLs) for images, videos and documents. */
@@ -527,13 +700,19 @@ export async function getRetentionLabels(files: SpFile[]): Promise<Map<string, R
  * Size of the Preservation Hold Library: with retention policies, deleted and changed files are kept
  * there and still count against the quota. null = the site has none.
  */
-export async function getPreservationHold(site: SiteRef): Promise<{ bytes: number; files: number } | null> {
+export function getPreservationHold(site: SiteRef): Promise<{ bytes: number; files: number } | null> {
+  return preservationHold(site, true);
+}
+
+async function preservationHold(site: SiteRef, interactive: boolean): Promise<{ bytes: number; files: number } | null> {
   const relative = new URL(site.webUrl).pathname.replace(/\/$/, "").replace(/'/g, "''");
   try {
     const data = await sharePointRest(
       site.webUrl,
       `/_api/web/GetFolderByServerRelativeUrl('${relative}/PreservationHoldLibrary')/StorageMetrics`,
       "GET",
+      undefined,
+      interactive,
     );
     return { bytes: Number(data.TotalSize ?? 0), files: Number(data.TotalFileCount ?? 0) };
   } catch (e) {
